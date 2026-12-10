@@ -2,6 +2,26 @@
 
 GEOFF is a local web application for keyword-based social research. It searches Bluesky and Reddit, expands the original keywords with contextual terms, collects additional matching posts, and sends the collected post content and available context to a configured language model for analysis. X is marked as coming soon in this build.
 
+## Relationship to SUGAR
+
+GEOFF is intended as an independent red-team and alternate-analysis approach alongside [SUGAR](https://github.com/FL2744/SUGAR) (System for User-Generated Content Gathering, Analysis, and Representation). The goal is to provide a second research path whose findings and analytical choices can be compared with SUGAR's, not to imply that GEOFF is part of or officially affiliated with SUGAR.
+
+Both projects support a keyword-driven social research workflow: collect public material, preserve source links and post context, analyze and organize the results, and present geographic findings. GEOFF emphasizes an iterative keyword workflow and model-assisted contextual analysis; SUGAR provides a broader research workbench with collection planning, provenance, review, and mapping tools.
+
+GEOFF's processing pipeline is:
+
+1. Search the selected platform for the user's starting keywords.
+2. Ask the configured language model to suggest contextual search terms from the initial results.
+3. Search again with the original and contextual terms, then collect posts, author context, images where available, and a configurable number of comments or replies on supported platforms.
+4. Analyze language, translation, topics, intent, and location evidence with the configured model.
+5. Normalize location names, show the analyzed records, and optionally map rows with geography results.
+
+### CSV and heatmap compatibility
+
+GEOFF's `results.csv` uses the same result columns as SUGAR's research `results.csv` export, including `item_id`, `platform`, `author`, `published_at`, `url`, `language`, `original_text`, `translated_text`, `translation_provider`, `translation_model`, `queries`, `geography`, `run_id`, and `is_new`. GEOFF's Heatmap can therefore load SUGAR result CSVs that include the `geography` column.
+
+There is one limitation for using the same file in SUGAR's map: SUGAR's map requires numeric `latitude` and `longitude` columns to place records. GEOFF's result CSV currently stores textual `geography` values and does not export those coordinate columns. Add coordinates to a GEOFF CSV before loading it into SUGAR's map. SUGAR exports that lack a `geography` column likewise need that field populated before GEOFF's Heatmap can use them. The result schemas are aligned, while reciprocal map use depends on each map's required geographic fields.
+
 The application runs as a web server on the machine that performs the browser research. Playwright launches browsers on that server, so the server needs a graphical desktop session for the visible Reddit and X browser flows. Bluesky uses a headless Chromium context.
 
 ## What GEOFF does
