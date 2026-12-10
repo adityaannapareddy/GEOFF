@@ -18,9 +18,9 @@ GEOFF's processing pipeline is:
 
 ### CSV and heatmap compatibility
 
-GEOFF's `results.csv` uses the same result columns as SUGAR's research `results.csv` export, including `item_id`, `platform`, `author`, `published_at`, `url`, `language`, `original_text`, `translated_text`, `translation_provider`, `translation_model`, `queries`, `geography`, `run_id`, and `is_new`. GEOFF's Heatmap can therefore load SUGAR result CSVs that include the `geography` column.
+GEOFF's `results.csv` preserves the shared result fields used by SUGAR, including `item_id`, `platform`, `author`, `published_at`, `url`, `language`, `original_text`, `translated_text`, `translation_provider`, `translation_model`, `queries`, `geography`, `run_id`, and `is_new`. GEOFF also exports `latitude` and `longitude` so SUGAR's map can place the rows. GEOFF's Heatmap accepts CSVs with geography values or coordinate columns, including SUGAR result exports.
 
-There is one limitation for using the same file in SUGAR's map: SUGAR's map requires numeric `latitude` and `longitude` columns to place records. GEOFF's result CSV currently stores textual `geography` values and does not export those coordinate columns. Add coordinates to a GEOFF CSV before loading it into SUGAR's map. SUGAR exports that lack a `geography` column likewise need that field populated before GEOFF's Heatmap can use them. The result schemas are aligned, while reciprocal map use depends on each map's required geographic fields.
+The Heatmap uses valid coordinates supplied in a CSV or current results directly. It asks the configured model for approximate centers only for locations that lack coordinates, and saves those estimates for the run's subsequent CSV export. The estimate is a map center for a broad area, not a precise or verified location. To include estimated coordinates in a GEOFF run's CSV, generate its heatmap before downloading the export. Ambiguous locations may not receive coordinates.
 
 The application runs as a web server on the machine that performs the browser research. Playwright launches browsers on that server, so the server needs a graphical desktop session for the visible Reddit and X browser flows. Bluesky uses a headless Chromium context.
 
@@ -32,7 +32,7 @@ The application runs as a web server on the machine that performs the browser re
 4. Collect public post details, author profile context, and images where available. Reddit and Bluesky can also collect a configurable number of comments or replies per post.
 5. Ask the configured model to analyze intent, topics, language, translation, and broad author-location evidence.
 6. Show the results in the Results tab and optionally export them in GEOFF's CSV format.
-7. Plot rows with geography values in the Heatmap tab. GEOFF asks its configured model for approximate map centers and spatial scope. Two datasets can be assembled from multiple CSV files to compare geographic overlap.
+7. Plot rows with geography or coordinate values in the Heatmap tab. GEOFF uses existing coordinates and asks its configured model for approximate map centers only when a row has no coordinates. Two datasets can be assembled from multiple CSV files to compare geographic overlap.
 
 Location results are approximate. The model may fail to resolve ambiguous place names, and inferred locations should not be treated as precise or verified facts.
 
@@ -119,10 +119,10 @@ The Results tab displays the analyzed records and provides a CSV download. GEOFF
 ```text
 item_id, platform, author, published_at, url, language,
 original_text, translated_text, translation_provider, translation_model,
-queries, geography, run_id, is_new
+queries, geography, latitude, longitude, run_id, is_new
 ```
 
-The Heatmap tab uses the `geography` column. It can use the current research results as Dataset A or accept one or more GEOFF CSVs for Dataset A and Dataset B. Add files to either dataset sequentially using its **Add files** button. Generate the map to compare areas and see shared locations. Coordinates and geographic scope are model estimates, not coordinates included in the CSV.
+The Heatmap tab accepts `geography` or valid `latitude`/`longitude` columns. It can use the current research results as Dataset A or accept one or more CSVs for Dataset A and Dataset B. Add files to either dataset sequentially using its **Add files** button. Generate the map to compare areas and see shared locations. Provided coordinates are used as supplied; approximate model estimates are generated only for rows without coordinates. Heatmap estimates are included in a GEOFF run's CSV export after the map has been generated.
 
 The map uses Leaflet and OpenStreetMap tiles. The browser needs internet access to load map scripts and tiles. OpenStreetMap attribution is displayed on the map.
 

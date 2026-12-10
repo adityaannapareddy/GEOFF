@@ -321,6 +321,7 @@ def require_owned_run(run_id, owner_id):
 
 class HeatmapRequest(BaseModel):
     locations: list[str] = Field(min_length=1, max_length=100)
+    run_id: str | None = Field(default=None, max_length=64)
 
 
 class RunRequest(BaseModel):
@@ -1666,6 +1667,7 @@ def output_records(run):
             analysis = {}
 
         translated = str(analysis.get("translated_text") or "").strip()
+        geography = str(post.get("geography") or "").strip()
         queries = post.get("queries") or (
             [post["source_keyword"]] if post.get("source_keyword") else []
         )
@@ -1682,7 +1684,9 @@ def output_records(run):
             "translation_provider": "vt_arc" if translated else "",
             "translation_model": model if translated else "",
             "queries": "; ".join(queries),
-            "geography": post.get("geography", ""),
+            "geography": geography,
+            "latitude": post.get("latitude", ""),
+            "longitude": post.get("longitude", ""),
             "run_id": run.get("id", ""),
             "is_new": "TRUE" if post.get("is_new") else "FALSE",
         }
@@ -2203,7 +2207,7 @@ main{width:100%;max-width:1600px;margin-inline:auto;padding:clamp(12px,2vw,24px)
     <small id="analysis-meter-label">Preparing analysis</small>
   </div>
 </div>
-</div><section id="live-troubleshoot" class="live-troubleshoot" hidden aria-live="polite"><strong id="live-troubleshoot-title">Playwright needs your input</strong><p id="live-troubleshoot-detail"></p><p class="hint">The run is paused and the browser stays open. Enable controls, click the preview, and enter text or use the keys below. GEOFF will retry the failed step after you choose Retry. Verification remains manual.</p><button id="enable-live-controls" type="button">Enable browser controls</button><div id="live-control-tools" hidden><label for="live-control-text">Text to type into the Playwright page</label><input id="live-control-text" type="password" autocomplete="off" placeholder="Text stays masked here"><button id="send-live-text" type="button">Type into browser</button><button type="button" data-live-key="Enter">Enter</button><button type="button" data-live-key="Tab">Tab</button><button type="button" data-live-key="Escape">Escape</button><p class="hint">Click the visible preview at the target location. Text is sent only after you press “Type into browser”.</p></div><button id="retry-live-step" class="primary" type="button">Retry this step</button><button id="stop-live-step" type="button">Stop this run</button><span id="live-control-message" class="message"></span></section></div></div></section><section id="results" class="page"><h2>Research results</h2><div class="card output-card"><h2>Research results</h2><button id="download-csv" disabled>Download CSV</button><div id="output" class="table-wrap"><div class="results-empty" role="status"><div class="results-empty-mark" aria-hidden="true"><span></span><span></span><span></span></div><div class="results-empty-copy"><span class="results-empty-kicker">RESEARCH OUTPUT</span><strong>Your results will appear here</strong><p>Start a research run to see analyzed posts, author context, and location findings.</p><div class="results-empty-tags"><span>Post intent</span><span>Author bio</span><span>Location</span><span>Images</span><span>Reddit comments</span></div></div></div></div></div></section><section id="heatmap" class="page"><h2>Geographic heatmap</h2><p class="muted">Map posts with a geography result. GEOFF estimates approximate coordinates from each place name using the configured model.</p><div class="card"><div class="grid"><div><label for="heatmap-file-a">Dataset A</label><input class="heatmap-file-input" id="heatmap-file-a" type="file" accept=".csv,text/csv" multiple><div class="heatmap-file-picker"><button type="button" id="heatmap-add-a">Add files</button><span id="heatmap-source-a">Current research results</span></div></div><div><label for="heatmap-file-b">Dataset B</label><input class="heatmap-file-input" id="heatmap-file-b" type="file" accept=".csv,text/csv" multiple><div class="heatmap-file-picker"><button type="button" id="heatmap-add-b">Add files</button><span id="heatmap-source-b">Optional comparison dataset</span></div></div></div><p class="hint">Upload two GEOFF CSVs to compare locations and overlap. Select multiple CSVs in either dataset field. Leave A empty to use current research results.</p><button id="generate-heatmap" class="primary" type="button">Generate heatmap</button><span id="heatmap-status" class="message" role="status"></span></div><div class="card"><div id="heatmap-map" role="application" aria-label="Interactive global heatmap"></div><div id="heatmap-legend"><span class="legend-chip high"></span>Dataset A <span class="legend-chip mid"></span>Dataset B <span class="legend-chip both"></span>Both · Circle size shows area; line style shows confidence</div><div id="heatmap-summary" class="hint">Generate a heatmap to view geographic distribution.</div></div></section><section id="accounts" class="page"><h2>Accounts</h2><p class="muted">Manage the social accounts GEOFF can use for research.</p><div class="account-subtabs"><button type="button" class="account-subtab active" data-account="account-bluesky">Bluesky</button><button type="button" class="account-subtab" data-account="account-reddit">Reddit</button><button type="button" class="account-subtab" data-account="account-x" disabled>X · Coming soon</button></div><div id="account-bluesky" class="account-panel active"><h3>Bluesky</h3><p class="muted">Choose the shared GEOFF default account or save private Bluesky app-password accounts to your user login. Passwords are encrypted on this server and never sent back to the browser.</p>
+</div><section id="live-troubleshoot" class="live-troubleshoot" hidden aria-live="polite"><strong id="live-troubleshoot-title">Playwright needs your input</strong><p id="live-troubleshoot-detail"></p><p class="hint">The run is paused and the browser stays open. Enable controls, click the preview, and enter text or use the keys below. GEOFF will retry the failed step after you choose Retry. Verification remains manual.</p><button id="enable-live-controls" type="button">Enable browser controls</button><div id="live-control-tools" hidden><label for="live-control-text">Text to type into the Playwright page</label><input id="live-control-text" type="password" autocomplete="off" placeholder="Text stays masked here"><button id="send-live-text" type="button">Type into browser</button><button type="button" data-live-key="Enter">Enter</button><button type="button" data-live-key="Tab">Tab</button><button type="button" data-live-key="Escape">Escape</button><p class="hint">Click the visible preview at the target location. Text is sent only after you press “Type into browser”.</p></div><button id="retry-live-step" class="primary" type="button">Retry this step</button><button id="stop-live-step" type="button">Stop this run</button><span id="live-control-message" class="message"></span></section></div></div></section><section id="results" class="page"><h2>Research results</h2><div class="card output-card"><h2>Research results</h2><button id="download-csv" disabled>Download CSV</button><div id="output" class="table-wrap"><div class="results-empty" role="status"><div class="results-empty-mark" aria-hidden="true"><span></span><span></span><span></span></div><div class="results-empty-copy"><span class="results-empty-kicker">RESEARCH OUTPUT</span><strong>Your results will appear here</strong><p>Start a research run to see analyzed posts, author context, and location findings.</p><div class="results-empty-tags"><span>Post intent</span><span>Author bio</span><span>Location</span><span>Images</span><span>Reddit comments</span></div></div></div></div></div></section><section id="heatmap" class="page"><h2>Geographic heatmap</h2><p class="muted">Map posts with geography or coordinates. Existing latitude/longitude values are used as-is; GEOFF estimates approximate coordinates only for rows that do not already have them.</p><div class="card"><div class="grid"><div><label for="heatmap-file-a">Dataset A</label><input class="heatmap-file-input" id="heatmap-file-a" type="file" accept=".csv,text/csv" multiple><div class="heatmap-file-picker"><button type="button" id="heatmap-add-a">Add files</button><span id="heatmap-source-a">Current research results</span></div></div><div><label for="heatmap-file-b">Dataset B</label><input class="heatmap-file-input" id="heatmap-file-b" type="file" accept=".csv,text/csv" multiple><div class="heatmap-file-picker"><button type="button" id="heatmap-add-b">Add files</button><span id="heatmap-source-b">Optional comparison dataset</span></div></div></div><p class="hint">Upload CSVs with geography values or latitude/longitude columns. Rows with coordinates bypass model lookup; generated coordinates are included in GEOFF's run export.</p><button id="generate-heatmap" class="primary" type="button">Generate heatmap</button><span id="heatmap-status" class="message" role="status"></span></div><div class="card"><div id="heatmap-map" role="application" aria-label="Interactive global heatmap"></div><div id="heatmap-legend"><span class="legend-chip high"></span>Dataset A <span class="legend-chip mid"></span>Dataset B <span class="legend-chip both"></span>Both · Circle size shows area; line style shows confidence</div><div id="heatmap-summary" class="hint">Generate a heatmap to view geographic distribution.</div></div></section><section id="accounts" class="page"><h2>Accounts</h2><p class="muted">Manage the social accounts GEOFF can use for research.</p><div class="account-subtabs"><button type="button" class="account-subtab active" data-account="account-bluesky">Bluesky</button><button type="button" class="account-subtab" data-account="account-reddit">Reddit</button><button type="button" class="account-subtab" data-account="account-x" disabled>X · Coming soon</button></div><div id="account-bluesky" class="account-panel active"><h3>Bluesky</h3><p class="muted">Choose the shared GEOFF default account or save private Bluesky app-password accounts to your user login. Passwords are encrypted on this server and never sent back to the browser.</p>
 <div class="card"><label for="bsky-select">Account used for your research</label><select id="bsky-select"><option value="default">Malik Collier — GEOFF default</option></select><button id="save-bsky-selection" type="button">Use selected account</button><button id="test-selected-bsky" type="button">Test selected account</button><div id="personal-bsky-message" class="message"></div></div>
 <div class="card" id="personal-bsky-form"><h3>Add a Bluesky account to your user login</h3><label for="personal-bsky-label">Account label</label><input id="personal-bsky-label" maxlength="48" placeholder="My Bluesky account">
 <label for="personal-bsky-handle">Bluesky handle</label><input id="personal-bsky-handle" placeholder="yourname.bsky.social">
@@ -2356,7 +2360,7 @@ $("add-personal-bsky").onclick=async()=>{try{const result=await api("/api/bluesk
 $("test-selected-bsky").onclick=async()=>{try{msg("personal-bsky-message","Opening the selected account with Playwright…");const result=await api("/api/bluesky/accounts/"+encodeURIComponent($("bsky-select").value)+"/test","POST",{});msg("personal-bsky-message",result.message,!!result.ok)}catch(e){msg("personal-bsky-message",e.message)}};
 $("start-run").onclick=async()=>{let keywords=$("keywords").value.trim();if(!keywords){msg("run-status","Enter at least one keyword.");return}try{await saveProfileSettings();let r=await api("/api/runs","POST",{keywords,platform:$("platform").value,session_name:currentSessionName,seed_limit:Number($("seed-limit").value),final_limit:Number($("final-limit").value),comment_limit:Number($("comment-limit").value)});await refreshQueue();poll(r.id)}catch(e){msg("run-status",e.message)}};
 function esc(v){return String(v??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
-const fields=["item_id","platform","author","published_at","url","language","original_text","translated_text","translation_provider","translation_model","queries","geography","run_id","is_new"];
+const fields=["item_id","platform","author","published_at","url","language","original_text","translated_text","translation_provider","translation_model","queries","geography","latitude","longitude","run_id","is_new"];
 function showEmptyResults(title,detail){
   $("output").classList.add("empty-output");
   $("output").innerHTML='<div class="results-empty" role="status"><div class="results-empty-mark" aria-hidden="true"><span></span><span></span><span></span></div><div class="results-empty-copy"><span class="results-empty-kicker">RESEARCH OUTPUT</span><strong>'+esc(title)+'</strong><p>'+esc(detail)+'</p><div class="results-empty-tags"><span>Post intent</span><span>Author bio</span><span>Location</span><span>Images</span><span>Reddit comments</span></div></div></div>';
@@ -2384,9 +2388,11 @@ function parseHeatmapCsv(text){
  for(let i=0;i<text.length;i++){const c=text[i];if(quoted){if(c==='"'&&text[i+1]==='"'){cell+='"';i++}else if(c==='"')quoted=false;else cell+=c}else if(c==='"')quoted=true;else if(c===","){row.push(cell);cell=""}else if(c==="\n"){row.push(cell);rows.push(row);row=[];cell=""}else if(c!=="\r")cell+=c}
  if(cell||row.length){row.push(cell);rows.push(row)}
  const headers=(rows.shift()||[]).map(x=>x.trim().toLowerCase());
- const index=headers.indexOf("geography");if(index<0)throw Error("CSV must include GEOFF's geography column.");
- return rows.filter(r=>r[index]?.trim()).map(r=>Object.fromEntries(headers.map((h,j)=>[h,r[j]||""])));
+ const placeFields=["geography","location_label","inferred_location","author_location"],hasPlace=placeFields.some(name=>headers.includes(name)),latIndex=headers.indexOf("latitude"),lonIndex=headers.indexOf("longitude");
+ if(!hasPlace&&(latIndex<0||lonIndex<0))throw Error("CSV must include a geography/location column or both latitude and longitude columns.");
+ return rows.map(r=>Object.fromEntries(headers.map((h,j)=>[h,r[j]||""]))).filter(row=>placeFields.some(name=>String(row[name]||"").trim())||validHeatmapCoordinates(row.latitude,row.longitude));
 }
+function validHeatmapCoordinates(latitude,longitude){const lat=Number(latitude),lon=Number(longitude);return String(latitude??"").trim()!==""&&String(longitude??"").trim()!==""&&Number.isFinite(lat)&&Number.isFinite(lon)&&lat>=-90&&lat<=90&&lon>=-180&&lon<=180}
 let heatmapMap=null,heatmapAreas=null;
 function renderHeatmap(points){
  if(!heatmapMap){
@@ -2412,22 +2418,37 @@ function renderHeatmap(points){
 }
 $("generate-heatmap").onclick=async()=>{
  try{
-  const datasets={a:(heatmapCsvA.length?heatmapCsvA:(heatmapRecords.length?heatmapRecords.map(x=>({...x.row,location_confidence:x.details?.location_confidence})):[])),b:heatmapCsvB};
+  const currentRows=heatmapRecords.map(x=>{x.row.location_confidence=x.details?.location_confidence;return x.row});
+  const datasets={a:(heatmapCsvA.length?heatmapCsvA:currentRows),b:heatmapCsvB};
   if(!datasets.a.length&&!datasets.b.length)throw Error("Upload at least one GEOFF CSV or complete a research run.");
   const groups=new Map();
   for(const [key,rows] of Object.entries(datasets))for(const row of rows){
-   const location=String(row.geography||"").trim();if(!location)continue;
-   if(!groups.has(location))groups.set(location,{a:[],b:[]});
-   groups.get(location)[key].push(row);
+   const geography=String(row.geography||row.location_label||row.inferred_location||row.author_location||"").trim();
+   const hasCoordinates=validHeatmapCoordinates(row.latitude,row.longitude);
+   if(!geography&&!hasCoordinates)continue;
+   const lat=hasCoordinates?Number(row.latitude):null,lon=hasCoordinates?Number(row.longitude):null;
+   const groupKey=hasCoordinates?"coord:"+lat.toFixed(6)+","+lon.toFixed(6):"place:"+geography.toLocaleLowerCase();
+   if(!groups.has(groupKey))groups.set(groupKey,{location:geography||(lat.toFixed(4)+", "+lon.toFixed(4)),lat,lon,provided:hasCoordinates,a:[],b:[]});
+   groups.get(groupKey)[key].push(row);
   }
-  if(!groups.size)throw Error("No rows with geography values were found.");
-  $("heatmap-status").textContent="Estimating coordinates for "+groups.size+" distinct locations…";
-  const result=await api("/api/heatmap/coordinates","POST",{locations:[...groups.keys()]});
-  const points=result.points.map(point=>{
-   const group=groups.get(point.location)||{a:[],b:[]},all=[...group.a,...group.b];
+  if(!groups.size)throw Error("No rows with geography or valid coordinate values were found.");
+  const unresolved=[...groups.values()].filter(group=>!group.provided);
+  let estimated=[];
+  if(unresolved.length){
+   $("heatmap-status").textContent="Estimating coordinates for "+unresolved.length+" locations without coordinates…";
+   const runId=heatmapCsvA.length?"":String(heatmapRecords[0]?.row?.run_id||"");
+   const result=await api("/api/heatmap/coordinates","POST",{locations:[...new Set(unresolved.map(group=>group.location))],run_id:runId||undefined});
+   estimated=result.points;
+  }
+  const estimatedByPlace=new Map(estimated.map(point=>[String(point.location).toLocaleLowerCase(),point]));
+  const points=[...groups.values()].flatMap(group=>{
+   const point=group.provided?{location:group.location,lat:group.lat,lon:group.lon,scale:"provided coordinates",radius_km:25,confidence:1}:estimatedByPlace.get(group.location.toLocaleLowerCase());
+   if(!point)return [];
+   const all=[...group.a,...group.b];
+   for(const row of all){if(!validHeatmapCoordinates(row.latitude,row.longitude)){row.latitude=point.lat;row.longitude=point.lon}}
    const confidence=all.reduce((sum,row)=>sum+({high:.9,medium:.65,low:.4}[String(row.location_confidence||"").toLowerCase()]||Number(point.confidence)||.55),0)/Math.max(1,all.length);
    const posts=rows=>rows.map(row=>({keyword:row.queries||row.keyword,author:row.author,text:row.original_text||row.text,url:row.url}));
-   return {...point,aCount:group.a.length,bCount:group.b.length,aPosts:posts(group.a),bPosts:posts(group.b),confidence};
+   return [{...point,aCount:group.a.length,bCount:group.b.length,aPosts:posts(group.a),bPosts:posts(group.b),confidence}];
   });
   renderHeatmap(points);$("heatmap-status").textContent="Heatmap generated.";
  }catch(e){$("heatmap-status").textContent=e.message}
@@ -3480,7 +3501,8 @@ async def cancel_run(run_id: str, request: Request):
 
 @app.post("/api/heatmap/coordinates")
 async def heatmap_coordinates(config: HeatmapRequest, request: Request):
-    ensure_session(request)
+    _, owner_id, _ = ensure_session(request)
+    run = require_owned_run(config.run_id, owner_id) if config.run_id else None
     locations=list(dict.fromkeys(x.strip()[:160] for x in config.locations if x.strip()))[:100]
     if not locations:
         raise HTTPException(status_code=422,detail="Provide at least one geography value.")
@@ -3509,6 +3531,15 @@ async def heatmap_coordinates(config: HeatmapRequest, request: Request):
                     points.append({"location":name,"lat":lat,"lon":lon,"scale":scale,"radius_km":max(1,min(2500,radius)),"confidence":confidence})
             except (AttributeError,TypeError,ValueError):
                 continue
+        if run is not None and points:
+            estimates = {point["location"].casefold(): point for point in points}
+            for post in run.get("results", []):
+                place = str(post.get("geography") or "").strip().casefold()
+                point = estimates.get(place)
+                if point and post.get("latitude") in (None, "") and post.get("longitude") in (None, ""):
+                    post["latitude"] = point["lat"]
+                    post["longitude"] = point["lon"]
+            update_run(config.run_id, results=json.dumps(run.get("results", []), ensure_ascii=False))
         return {"points":points}
     except Exception as exc:
         raise HTTPException(status_code=502,detail=f"Could not estimate map locations: {str(exc)[:300]}") from exc
@@ -3533,7 +3564,7 @@ async def export_run_csv(run_id: str, request: Request):
     fields = [
         "item_id", "platform", "author", "published_at", "url", "language",
         "original_text", "translated_text", "translation_provider", "translation_model",
-        "queries", "geography", "run_id", "is_new",
+        "queries", "geography", "latitude", "longitude", "run_id", "is_new",
     ]
     buffer = io.StringIO(newline="")
     writer = csv.DictWriter(buffer, fieldnames=fields, extrasaction="ignore")
