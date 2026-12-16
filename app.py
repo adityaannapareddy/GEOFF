@@ -1127,11 +1127,11 @@ async def scrape_reddit_comments(page, post_url, limit=8):
             break
         await smooth_preview_scroll(page,800,steps=5,pause=0.09)
         await page.wait_for_timeout(200)
-    return await locator.evaluate_all(r"""els => els.map(el => {
+    return await locator.evaluate_all(r"""(els, maxItems) => els.map(el => {
       const body=el.querySelector('[slot="comment"],[data-testid="comment"]');
       const text=(body?.innerText||el.innerText||'').trim();
       return {author:el.getAttribute('author')||'',text:text.slice(0,800),score:el.getAttribute('score')||''};
-    }).filter(x => x.text && !/^\[deleted\]$/i.test(x.text)).slice(0,limit)""")
+    }).filter(x => x.text && !/^\[deleted\]$/i.test(x.text)).slice(0,maxItems)""", limit)
 
 
 async def collect_reddit_posts(terms, per_term, total_limit, owner_id=None, reddit_account_id="default", comment_limit=8):
