@@ -1,6 +1,7 @@
 import asyncio
 import base64
 import json
+import math
 import os
 import hashlib
 import hmac
@@ -10,6 +11,7 @@ import re
 import sqlite3
 import shutil
 import uuid
+import unicodedata
 from contextlib import asynccontextmanager, closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -62,6 +64,7 @@ def init_db():
                 conn.execute(f"ALTER TABLE runs ADD COLUMN {name} {declaration}")
         conn.execute("CREATE TABLE IF NOT EXISTS seen_posts (item_id TEXT PRIMARY KEY, first_seen_run TEXT NOT NULL)")
         conn.execute("CREATE TABLE IF NOT EXISTS geocode_cache (candidate TEXT PRIMARY KEY, country TEXT NOT NULL)")
+        conn.execute("CREATE TABLE IF NOT EXISTS map_place_centers (candidate TEXT PRIMARY KEY, point TEXT NOT NULL)")
         geocode_columns = {row[1] for row in conn.execute("PRAGMA table_info(geocode_cache)")}
         if "geography" not in geocode_columns:
             conn.execute("ALTER TABLE geocode_cache ADD COLUMN geography TEXT NOT NULL DEFAULT ''")
@@ -1598,7 +1601,7 @@ async def normalize_author_location(candidate):
             "SELECT country,geography FROM geocode_cache WHERE candidate=?",
             (candidate.casefold(),),
         ).fetchone()
-    if cached and cached["geography"]:
+    if cached and cached["geography"] and place_lookup_done(cached["geography"]):
         return cached["geography"]
 
     try:
@@ -1623,8 +1626,11 @@ async def normalize_author_location(candidate):
 
         response.raise_for_status()
         results = response.json()
+        if cached and cached["geography"]:
+            remember_public_place_center(cached["geography"], results)
+            return cached["geography"]
         # Pick the strongest name match among the geocoder's candidates. Keep
-        # only city-level and broader address fields; never retain coordinates.
+        # only city-level and broader address fields for the geography label.
         candidate_words = set(re.findall(r"[a-z0-9]+", candidate.casefold()))
         ranked = []
         for result in results:
@@ -1643,6 +1649,8 @@ async def normalize_author_location(candidate):
         if ranked:
             _, _, locality, region, country = max(ranked, key=lambda item: (item[0], item[1]))
             geography = ", ".join(part for part in (locality, region, country) if part)
+            if geography:
+                remember_public_place_center(geography, results)
             with closing(connect_db()) as conn:
                 conn.execute(
                     "INSERT INTO geocode_cache(candidate,country,geography) VALUES(?,?,?) "
@@ -1654,7 +1662,175 @@ async def normalize_author_location(candidate):
     except Exception:
         pass
 
-    return candidate
+    return cached["geography"] if cached and cached["geography"] else candidate
+
+
+def place_key(value):
+    text = unicodedata.normalize("NFKD", str(value or "").casefold())
+    return " ".join("".join(c for c in text if not unicodedata.combining(c)).split())
+
+
+def place_radius_km(latitude, longitude, bounds, default):
+    """Approximate the radius of a public place's bounding box."""
+    def distance(lat, lon):
+        a, b = math.radians(latitude), math.radians(lat)
+        dlat, dlon = b - a, math.radians(lon - longitude)
+        h = math.sin(dlat / 2) ** 2 + math.cos(a) * math.cos(b) * math.sin(dlon / 2) ** 2
+        return 6371 * 2 * math.asin(math.sqrt(min(1, max(0, h))))
+    try:
+        south, north, west, east = map(float, bounds)
+        radius = max(distance(lat, lon) for lat in (south, north) for lon in (west, east))
+        return max(1, min(2500, radius)) if math.isfinite(radius) and radius > 0 else default
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def remember_public_place_center(location, results):
+    """Reuse geocoder results only for matching public place centers."""
+    parts = [place_key(part) for part in location.split(",") if part.strip()]
+    if not parts or re.match(r"^\d+\s", parts[0]):
+        return
+
+    scales = {
+        "city": "city", "town": "town", "village": "town", "municipality": "city",
+        "county": "region", "state": "region", "province": "region", "region": "region",
+        "state_district": "region", "country": "country",
+    }
+    matches = []
+    for result in results:
+        try:
+            address = result.get("address") or {}
+            kind = result.get("addresstype") or result.get("type")
+            scale = scales.get(kind)
+            name = place_key(result.get("name") or address.get(kind))
+            address_values = {place_key(value) for value in address.values() if isinstance(value, str)}
+            if not scale or name != parts[0] or any(part not in address_values for part in parts[1:]):
+                continue
+            lat, lon = float(result["lat"]), float(result["lon"])
+            if not (-90 <= lat <= 90 and -180 <= lon <= 180):
+                continue
+            jurisdiction = (place_key(address.get("country")), place_key(address.get("state") or address.get("province")))
+            default_radius = {"city": 20, "town": 8, "region": 250, "country": 700}[scale]
+            point = {
+                "location": location, "lat": lat, "lon": lon, "scale": scale,
+                "radius_km": place_radius_km(lat, lon, result.get("boundingbox"), default_radius),
+                "confidence": 0.9, "source": "OpenStreetMap Nominatim",
+            }
+            matches.append((jurisdiction, float(result.get("importance") or 0), point))
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    if not matches:
+        point = None
+    elif len({item[0] for item in matches}) > 1:
+        point = {"ambiguous": True}
+    else:
+        point = max(matches, key=lambda item: item[1])[2]
+    with closing(connect_db()) as conn:
+        conn.execute("INSERT OR REPLACE INTO map_place_centers(candidate,point) VALUES(?,?)", (place_key(location), json.dumps(point)))
+        conn.commit()
+
+
+def public_place_center(location):
+    with closing(connect_db()) as conn:
+        cached = conn.execute("SELECT point FROM map_place_centers WHERE candidate=?", (place_key(location),)).fetchone()
+    return json.loads(cached["point"]) if cached else None
+
+
+def place_lookup_done(location):
+    with closing(connect_db()) as conn:
+        return conn.execute("SELECT 1 FROM map_place_centers WHERE candidate=?", (place_key(location),)).fetchone() is not None
+
+
+async def model_place_centers(locations):
+    """Ask the configured model for approximate centers of broad place labels."""
+    prompt = (
+        "Resolve each public place label to the approximate center of that city, town, region or country. "
+        "Use the full label to disambiguate. Never locate a person, street, address or live whereabouts. "
+        "Skip ambiguous labels or labels more specific than a town. Return JSON only as "
+        '{"points":[{"location":"exact input","latitude":0,"longitude":0,"scale":"city|town|region|country",'
+        '"radius_km":20,"confidence":0.7}]}. Radius should reflect the size of the named area. '
+        "Confidence measures the place-center estimate, from 0 to 1. Places: " + json.dumps(locations, ensure_ascii=False)
+    )
+    raw = await ask_model([
+        {"role": "system", "content": "Resolve broad geographic place names. Return valid JSON only."},
+        {"role": "user", "content": prompt},
+    ], timeout=90)
+    allowed = set(locations)
+    points = {}
+    for item in (parse_json(raw) or {}).get("points", []):
+        try:
+            name = str(item.get("location", "")).strip()
+            lat, lon = float(item.get("latitude")), float(item.get("longitude"))
+            scale = str(item.get("scale", "")).lower()
+            radius, confidence = float(item.get("radius_km")), float(item.get("confidence"))
+            if (name in allowed and scale in {"city", "town", "region", "country"}
+                    and -90 <= lat <= 90 and -180 <= lon <= 180
+                    and math.isfinite(radius) and radius > 0 and 0.6 <= confidence <= 1):
+                points[name] = {
+                    "location": name, "lat": lat, "lon": lon, "scale": scale,
+                    "radius_km": max({"city": 5, "town": 2, "region": 50, "country": 100}[scale], min(2500, radius)),
+                    "confidence": min(0.65, confidence),
+                    "source": "Model estimate",
+                }
+        except (AttributeError, TypeError, ValueError):
+            continue
+    return points
+
+
+async def resolve_map_coordinates(locations):
+    """Resolve distinct place labels; prefer a checked public center to a model estimate."""
+    locations = list(dict.fromkeys(str(place).strip()[:160] for place in locations if str(place).strip()))
+    model_points = {}
+    for start in range(0, len(locations), 25):
+        try:
+            model_points.update(await model_place_centers(locations[start:start + 25]))
+        except (RuntimeError, HTTPException, ValueError, TypeError, AttributeError):
+            # A model outage should not prevent using a verified public center.
+            continue
+    points = []
+    for location in locations:
+        public_point = public_place_center(location)
+        point = None if public_point and public_point.get("ambiguous") else public_point or model_points.get(location)
+        if point:
+            points.append({**point, "location": location})
+    return points
+
+
+def apply_map_point(post, point):
+    post["latitude"] = point["lat"]
+    post["longitude"] = point["lon"]
+    post["coordinate_scale"] = point["scale"]
+    post["coordinate_radius_km"] = point["radius_km"]
+    post["coordinate_confidence"] = point["confidence"]
+    post["coordinate_source"] = point["source"]
+
+
+def has_map_coordinates(post):
+    try:
+        lat, lon = float(post.get("latitude")), float(post.get("longitude"))
+        return -90 <= lat <= 90 and -180 <= lon <= 180
+    except (TypeError, ValueError):
+        return False
+
+
+async def enrich_run_coordinates(posts):
+    locations = list(dict.fromkeys(
+        str(post.get("geography") or "").strip()
+        for post in posts if not has_map_coordinates(post) and str(post.get("geography") or "").strip()
+    ))
+    if not locations:
+        return
+    points = {place_key(point["location"]): point for point in await resolve_map_coordinates(locations)}
+    for post in posts:
+        if has_map_coordinates(post):
+            continue
+        location = str(post.get("geography") or "").strip()
+        point = points.get(place_key(location))
+        if point:
+            apply_map_point(post, point)
+            post["coordinate_status"] = "Approximate public place center"
+        elif location:
+            post["coordinate_status"] = "No reliable place center found"
 
 
 def output_records(run):
@@ -1687,6 +1863,11 @@ def output_records(run):
             "geography": geography,
             "latitude": post.get("latitude", ""),
             "longitude": post.get("longitude", ""),
+            "coordinate_scale": post.get("coordinate_scale", ""),
+            "coordinate_radius_km": post.get("coordinate_radius_km", ""),
+            "coordinate_confidence": post.get("coordinate_confidence", ""),
+            "coordinate_source": post.get("coordinate_source", ""),
+            "coordinate_status": post.get("coordinate_status", ""),
             "run_id": run.get("id", ""),
             "is_new": "TRUE" if post.get("is_new") else "FALSE",
         }
@@ -1702,7 +1883,8 @@ def output_records(run):
             "location_evidence": analysis.get("location_evidence", ""),
             "location_candidate": analysis.get("author_location") or analysis.get("location_candidate") or analysis.get("geography") or analysis.get("location", ""),
             "location_status": post.get("location_status", ""),
-            "location_resolution": "OpenStreetMap Nominatim" if post.get("geography") else "Not geocoded",
+            "coordinate_status": post.get("coordinate_status", ""),
+            "location_resolution": post.get("coordinate_source") or ("Place label only" if post.get("geography") else "Not geocoded"),
             "comments": post.get("comments", []),
             "comment_collection_error": post.get("comment_collection_error", ""),
             "comment_summary": analysis.get("comment_summary", ""),
@@ -1851,6 +2033,15 @@ async def run_pipeline(run_id, seeds, seed_limit, final_limit, platform="bluesky
                 post["run_id"] = run_id
                 post["is_new"] = False
             results.append(post)
+
+        if any(post.get("geography") and not has_map_coordinates(post) for post in results):
+            update_run(run_id, stage="Resolving map coordinates")
+            try:
+                await enrich_run_coordinates(results)
+            except Exception:
+                for post in results:
+                    if post.get("geography") and not has_map_coordinates(post):
+                        post["coordinate_status"] = "Coordinate lookup failed; retry in Heatmap"
 
         update_run(
             run_id,
@@ -2360,7 +2551,7 @@ $("add-personal-bsky").onclick=async()=>{try{const result=await api("/api/bluesk
 $("test-selected-bsky").onclick=async()=>{try{msg("personal-bsky-message","Opening the selected account with Playwright…");const result=await api("/api/bluesky/accounts/"+encodeURIComponent($("bsky-select").value)+"/test","POST",{});msg("personal-bsky-message",result.message,!!result.ok)}catch(e){msg("personal-bsky-message",e.message)}};
 $("start-run").onclick=async()=>{let keywords=$("keywords").value.trim();if(!keywords){msg("run-status","Enter at least one keyword.");return}try{await saveProfileSettings();let r=await api("/api/runs","POST",{keywords,platform:$("platform").value,session_name:currentSessionName,seed_limit:Number($("seed-limit").value),final_limit:Number($("final-limit").value),comment_limit:Number($("comment-limit").value)});await refreshQueue();poll(r.id)}catch(e){msg("run-status",e.message)}};
 function esc(v){return String(v??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]))}
-const fields=["item_id","platform","author","published_at","url","language","original_text","translated_text","translation_provider","translation_model","queries","geography","latitude","longitude","run_id","is_new"];
+const fields=["item_id","platform","author","published_at","url","language","original_text","translated_text","translation_provider","translation_model","queries","geography","latitude","longitude","coordinate_scale","coordinate_radius_km","coordinate_confidence","coordinate_source","coordinate_status","run_id","is_new"];
 function showEmptyResults(title,detail){
   $("output").classList.add("empty-output");
   $("output").innerHTML='<div class="results-empty" role="status"><div class="results-empty-mark" aria-hidden="true"><span></span><span></span><span></span></div><div class="results-empty-copy"><span class="results-empty-kicker">RESEARCH OUTPUT</span><strong>'+esc(title)+'</strong><p>'+esc(detail)+'</p><div class="results-empty-tags"><span>Post intent</span><span>Author bio</span><span>Location</span><span>Images</span><span>Reddit comments</span></div></div></div>';
@@ -2442,11 +2633,17 @@ $("generate-heatmap").onclick=async()=>{
   }
   const estimatedByPlace=new Map(estimated.map(point=>[String(point.location).toLocaleLowerCase(),point]));
   const points=[...groups.values()].flatMap(group=>{
-   const point=group.provided?{location:group.location,lat:group.lat,lon:group.lon,scale:"provided coordinates",radius_km:25,confidence:1}:estimatedByPlace.get(group.location.toLocaleLowerCase());
+   const sample=group.a[0]||group.b[0]||{};
+   const radius=Number(sample.coordinate_radius_km),coordConfidence=Number(sample.coordinate_confidence);
+   const point=group.provided?{location:group.location,lat:group.lat,lon:group.lon,scale:sample.coordinate_scale||"provided coordinates",radius_km:radius>0?radius:25,confidence:sample.coordinate_confidence!==""&&Number.isFinite(coordConfidence)?Math.max(0,Math.min(1,coordConfidence)):1}:estimatedByPlace.get(group.location.toLocaleLowerCase());
    if(!point)return [];
    const all=[...group.a,...group.b];
-   for(const row of all){if(!validHeatmapCoordinates(row.latitude,row.longitude)){row.latitude=point.lat;row.longitude=point.lon}}
-   const confidence=all.reduce((sum,row)=>sum+({high:.9,medium:.65,low:.4}[String(row.location_confidence||"").toLowerCase()]||Number(point.confidence)||.55),0)/Math.max(1,all.length);
+   for(const row of all){if(!validHeatmapCoordinates(row.latitude,row.longitude)){row.latitude=point.lat;row.longitude=point.lon;row.coordinate_scale=point.scale;row.coordinate_radius_km=point.radius_km;row.coordinate_confidence=point.confidence;row.coordinate_source=point.source||""}}
+   const confidence=all.reduce((sum,row)=>{
+    const authorConfidence={high:.9,medium:.65,low:.4}[String(row.location_confidence||"").toLowerCase()]||1;
+    const centerConfidence=Number(row.coordinate_confidence)||Number(point.confidence)||.55;
+    return sum+Math.min(authorConfidence,centerConfidence);
+   },0)/Math.max(1,all.length);
    const posts=rows=>rows.map(row=>({keyword:row.queries||row.keyword,author:row.author,text:row.original_text||row.text,url:row.url}));
    return [{...point,aCount:group.a.length,bCount:group.b.length,aPosts:posts(group.a),bPosts:posts(group.b),confidence}];
   });
@@ -3506,39 +3703,16 @@ async def heatmap_coordinates(config: HeatmapRequest, request: Request):
     locations=list(dict.fromkeys(x.strip()[:160] for x in config.locations if x.strip()))[:100]
     if not locations:
         raise HTTPException(status_code=422,detail="Provide at least one geography value.")
-    prompt=("For each place label, estimate its approximate center and spatial scope. Return JSON only as "
-            '{"points":[{"location":"exact input","latitude":0,"longitude":0,"scale":"city|town|region|country","radius_km":20,"confidence":0.7}]} '
-            "Use a city/town center with a small radius, a region center with a larger radius, or a country center with a country-scale radius. "
-            "Confidence is confidence that the place label maps to this area, from 0 to 1. Never imply that a person is located at the exact center. "
-            "Skip ambiguous place labels. Places: "+json.dumps(locations,ensure_ascii=False))
     try:
-        raw=await ask_model([
-            {"role":"system","content":"Geographic place-name resolver. Return valid JSON only."},
-            {"role":"user","content":prompt},
-        ],timeout=90)
-        data=parse_json(raw) or {}
-        points=[]
-        allowed=set(locations)
-        for item in data.get("points",[]):
-            try:
-                name=str(item.get("location","")).strip()
-                lat=float(item.get("latitude"));lon=float(item.get("longitude"))
-                scale=str(item.get("scale","region")).lower()
-                if scale not in {"city","town","region","country"}: scale="region"
-                radius=float(item.get("radius_km",25))
-                confidence=max(0,min(1,float(item.get("confidence",.5))))
-                if name in allowed and -90<=lat<=90 and -180<=lon<=180:
-                    points.append({"location":name,"lat":lat,"lon":lon,"scale":scale,"radius_km":max(1,min(2500,radius)),"confidence":confidence})
-            except (AttributeError,TypeError,ValueError):
-                continue
+        points = await resolve_map_coordinates(locations)
         if run is not None and points:
-            estimates = {point["location"].casefold(): point for point in points}
+            estimates = {place_key(point["location"]): point for point in points}
             for post in run.get("results", []):
-                place = str(post.get("geography") or "").strip().casefold()
+                place = place_key(post.get("geography"))
                 point = estimates.get(place)
-                if point and post.get("latitude") in (None, "") and post.get("longitude") in (None, ""):
-                    post["latitude"] = point["lat"]
-                    post["longitude"] = point["lon"]
+                if point and not has_map_coordinates(post):
+                    apply_map_point(post, point)
+                    post["coordinate_status"] = "Approximate public place center"
             update_run(config.run_id, results=json.dumps(run.get("results", []), ensure_ascii=False))
         return {"points":points}
     except Exception as exc:
@@ -3564,7 +3738,8 @@ async def export_run_csv(run_id: str, request: Request):
     fields = [
         "item_id", "platform", "author", "published_at", "url", "language",
         "original_text", "translated_text", "translation_provider", "translation_model",
-        "queries", "geography", "latitude", "longitude", "run_id", "is_new",
+        "queries", "geography", "latitude", "longitude", "coordinate_scale", "coordinate_radius_km",
+        "coordinate_confidence", "coordinate_source", "coordinate_status", "run_id", "is_new",
     ]
     buffer = io.StringIO(newline="")
     writer = csv.DictWriter(buffer, fieldnames=fields, extrasaction="ignore")

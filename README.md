@@ -14,13 +14,16 @@ GEOFF's processing pipeline is:
 2. Ask the configured language model to suggest contextual search terms from the initial results.
 3. Search again with the original and contextual terms, then collect posts, author context, images where available, and a configurable number of comments or replies on supported platforms.
 4. Analyze language, translation, topics, intent, and location evidence with the configured model.
-5. Normalize location names, show the analyzed records, and optionally map rows with geography results.
+5. Normalize location names, then run a final coordinate pass for distinct places before saving the results.
+6. Export the records or map their coordinates in the Heatmap tab.
 
 ### CSV and heatmap compatibility
 
-GEOFF's `results.csv` preserves the shared result fields used by SUGAR, including `item_id`, `platform`, `author`, `published_at`, `url`, `language`, `original_text`, `translated_text`, `translation_provider`, `translation_model`, `queries`, `geography`, `run_id`, and `is_new`. GEOFF also exports `latitude` and `longitude` so SUGAR's map can place the rows. GEOFF's Heatmap accepts CSVs with geography values or coordinate columns, including SUGAR result exports.
+GEOFF's run CSV preserves the shared result fields used by SUGAR, including `item_id`, `platform`, `author`, `published_at`, `url`, `language`, `original_text`, `translated_text`, `translation_provider`, `translation_model`, `queries`, `geography`, `run_id`, and `is_new`. GEOFF adds `latitude` and `longitude` for SUGAR's map, plus `coordinate_scale`, `coordinate_radius_km`, `coordinate_confidence`, `coordinate_source`, and `coordinate_status`. GEOFF's Heatmap accepts CSVs with geography values or coordinate columns, including SUGAR result exports.
 
-The Heatmap uses valid coordinates supplied in a CSV or current results directly. It asks the configured model for approximate centers only for locations that lack coordinates, and saves those estimates for the run's subsequent CSV export. The estimate is a map center for a broad area, not a precise or verified location. To include estimated coordinates in a GEOFF run's CSV, generate its heatmap before downloading the export. Ambiguous locations may not receive coordinates.
+At the end of a new run, GEOFF asks the configured model for approximate centers of distinct place names in batches. Where the place normalization has a matching OpenStreetMap Nominatim result, GEOFF prefers that public place center; otherwise it can use the model estimate. Ambiguous or unresolved places may remain blank. `geography` stays a place name. Coordinates represent an approximate area center, not a person's precise or verified location.
+
+The Heatmap uses valid coordinates supplied in a CSV or current results directly and uses the stored area size when available. It resolves only rows without coordinates. Older runs and uploaded CSVs can still be resolved on demand; generating the Heatmap from a current older run saves the estimates to that run for subsequent export.
 
 The application runs as a web server on the machine that performs the browser research. Playwright launches browsers on that server, so the server needs a graphical desktop session for the visible Reddit and X browser flows. Bluesky uses a headless Chromium context.
 
@@ -31,8 +34,8 @@ The application runs as a web server on the machine that performs the browser re
 3. Search again using the starting and contextual terms.
 4. Collect public post details, author profile context, and images where available. Reddit and Bluesky can also collect a configurable number of comments or replies per post.
 5. Ask the configured model to analyze intent, topics, language, translation, and broad author-location evidence.
-6. Show the results in the Results tab and optionally export them in GEOFF's CSV format.
-7. Plot rows with geography or coordinate values in the Heatmap tab. GEOFF uses existing coordinates and asks its configured model for approximate map centers only when a row has no coordinates. Two datasets can be assembled from multiple CSV files to compare geographic overlap.
+6. Normalize place names and run the final coordinate pass. The Results tab and CSV include the coordinate fields immediately.
+7. Plot rows with geography or coordinate values in the Heatmap tab. Two datasets can be assembled from multiple CSV files to compare geographic overlap.
 
 Location results are approximate. The model may fail to resolve ambiguous place names, and inferred locations should not be treated as precise or verified facts.
 
@@ -119,10 +122,12 @@ The Results tab displays the analyzed records and provides a CSV download. GEOFF
 ```text
 item_id, platform, author, published_at, url, language,
 original_text, translated_text, translation_provider, translation_model,
-queries, geography, latitude, longitude, run_id, is_new
+queries, geography, latitude, longitude, coordinate_scale,
+coordinate_radius_km, coordinate_confidence, coordinate_source,
+coordinate_status, run_id, is_new
 ```
 
-The Heatmap tab accepts `geography` or valid `latitude`/`longitude` columns. It can use the current research results as Dataset A or accept one or more CSVs for Dataset A and Dataset B. Add files to either dataset sequentially using its **Add files** button. Generate the map to compare areas and see shared locations. Provided coordinates are used as supplied; approximate model estimates are generated only for rows without coordinates. Heatmap estimates are included in a GEOFF run's CSV export after the map has been generated.
+The Heatmap tab accepts `geography` or valid `latitude`/`longitude` columns. It can use the current research results as Dataset A or accept one or more CSVs for Dataset A and Dataset B. Add files to either dataset sequentially using its **Add files** button. Generate the map to compare areas and see shared locations. Provided coordinates are used as supplied; only missing coordinates are resolved on demand.
 
 The map uses Leaflet and OpenStreetMap tiles. The browser needs internet access to load map scripts and tiles. OpenStreetMap attribution is displayed on the map.
 
